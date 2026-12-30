@@ -56,7 +56,40 @@ export function AppShell({ children }: { children: ReactNode }) {
       pathname === "/tickets" ||
       pathname === "/my-tickets" ||
       pathname.startsWith("/tickets/");
-    if (!isRoleRoute && !isTicketRoute) {
+    const isTeamsRoute =
+      pathname === "/teams" &&
+      mainNav.some(
+        (item) => item.href === "/teams" && item.roles.includes(currentUser.role),
+      );
+    const isAssignmentsRoute =
+      pathname === "/assignments" &&
+      mainNav.some(
+        (item) =>
+          item.href === "/assignments" &&
+          item.roles.includes(currentUser.role),
+      );
+    const isSlaRoute =
+      pathname === "/sla" &&
+      mainNav.some(
+        (item) => item.href === "/sla" && item.roles.includes(currentUser.role),
+      );
+    const isNotificationsRoute = pathname === "/notifications";
+    const isOrganizationalIntelligenceRoute =
+      pathname === "/organizational-intelligence" &&
+      mainNav.some(
+        (item) =>
+          item.href === "/organizational-intelligence" &&
+          item.roles.includes(currentUser.role),
+      );
+    if (
+      !isRoleRoute &&
+      !isTicketRoute &&
+      !isTeamsRoute &&
+      !isAssignmentsRoute &&
+      !isSlaRoute &&
+      !isNotificationsRoute &&
+      !isOrganizationalIntelligenceRoute
+    ) {
       router.replace(getMockRolePath(currentUser.role));
     }
   }, [pathname, router, sessionSnapshot]);
@@ -187,6 +220,14 @@ function Sidebar({
               (item.label === "Overview"
                 ? pathname.startsWith("/dashboard/")
                 : pathname === item.href ||
+                  (item.label === "Teams & Departments" &&
+                    pathname.startsWith("/teams")) ||
+                  (item.label === "Assignments" &&
+                    pathname.startsWith("/assignments")) ||
+                  (item.label === "SLA & Escalations" &&
+                    pathname.startsWith("/sla")) ||
+                  (item.label === "Organizational Intelligence" &&
+                    pathname.startsWith("/organizational-intelligence")) ||
                   (item.label === "All Tickets" &&
                     pathname.startsWith("/tickets/")));
             const itemClass = cn(

@@ -3,14 +3,13 @@
 import { Menu } from "@base-ui/react/menu";
 import { usePathname } from "next/navigation";
 import {
-  Bell,
   ChevronDown,
   ChevronRight,
   PanelLeft,
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { sampleNotifications } from "@/lib/mock/dashboard";
+import { NotificationBell } from "@/components/notifications/notification-center";
 import { getMockRoleLabel, type MockUser } from "@/lib/mock/auth";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +28,6 @@ export function Topbar({
   onLogout: () => void;
   onToggleNavigation: () => void;
 }) {
-  const unreadCount = sampleNotifications.filter((item) => item.unread).length;
   const initials = user.name
     .split(/\s+/)
     .slice(0, 2)
@@ -60,46 +58,7 @@ export function Topbar({
         />
       </label>
       <div className="flex shrink-0 items-center gap-2">
-        <Menu.Root>
-          <Menu.Trigger
-            className="relative inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-            aria-label={`Notifications, ${unreadCount} unread. Sample data.`}
-          >
-            <Bell className="size-4" />
-            {unreadCount > 0 ? (
-              <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
-            ) : null}
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner side="bottom" align="end" sideOffset={8}>
-              <Menu.Popup className={cn(popupClass, "w-80")}>
-                <div className="px-2.5 py-2">
-                  <p className="text-sm font-semibold">Notifications</p>
-                  <p className="text-xs text-muted-foreground">Sample data</p>
-                </div>
-                {sampleNotifications.map((item) => (
-                  <Menu.Item key={item.id} className={itemClass}>
-                    <span
-                      className={cn(
-                        "mt-1.5 size-1.5 shrink-0 rounded-full",
-                        item.unread ? "bg-primary" : "bg-transparent",
-                      )}
-                    />
-                    <span className="min-w-0">
-                      <span className="block font-medium">{item.title}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        {item.detail}
-                      </span>
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        {item.time}
-                      </span>
-                    </span>
-                  </Menu.Item>
-                ))}
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
+        <NotificationBell user={user} />
         <Menu.Root>
           <Menu.Trigger
             className="inline-flex items-center gap-2 rounded-lg py-1 pr-1 pl-1 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -155,9 +114,19 @@ function Breadcrumbs() {
       ? "New ticket"
       : pathname === "/my-tickets"
         ? "My tickets"
-        : pathname.startsWith("/tickets")
-          ? "All tickets"
-          : "Overview";
+        : pathname.startsWith("/teams")
+          ? "Teams & Departments"
+          : pathname.startsWith("/assignments")
+            ? "Assignments"
+            : pathname.startsWith("/sla")
+              ? "SLA & Escalations"
+              : pathname.startsWith("/notifications")
+                ? "Notifications"
+                  : pathname.startsWith("/organizational-intelligence")
+                    ? "Organizational Intelligence"
+                : pathname.startsWith("/tickets")
+                  ? "All tickets"
+                  : "Overview";
 
   return (
     <nav aria-label="Breadcrumb" className="min-w-0">

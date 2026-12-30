@@ -33,6 +33,9 @@ export interface MockTicket {
   comments?: TicketComment[];
   activity?: TicketActivity[];
   progress?: TicketProgress;
+  firstResponseAt?: string;
+  escalationLevel?: 0 | 1 | 2 | 3;
+  escalationHistory?: TicketEscalation[];
 }
 
 export interface TicketComment {
@@ -45,7 +48,13 @@ export interface TicketComment {
 
 export interface TicketActivity {
   id: string;
-  type: "created" | "assigned" | "status" | "progress" | "comment";
+  type:
+    | "created"
+    | "assigned"
+    | "status"
+    | "progress"
+    | "comment"
+    | "escalation";
   message: string;
   actor: string;
   createdAt: string;
@@ -55,6 +64,14 @@ export interface TicketProgress {
   percentage: number;
   blockers: string;
   expectedCompletionDate: string;
+}
+
+export interface TicketEscalation {
+  level: 1 | 2 | 3;
+  actor: string;
+  assignedTo: string;
+  reason: string;
+  createdAt: string;
 }
 
 export interface NewMockTicket {
@@ -159,14 +176,6 @@ export const mockTickets: MockTicket[] = [
 
 const storageKey = "smartsupport.mock-tickets";
 const ticketsChangedEvent = "smartsupport:mock-tickets-change";
-export const mockTicketAgents = [
-  "Daniel Cho",
-  "Elena Voss",
-  "Sofia Nguyen",
-  "Owen Blake",
-  "Liam Ortiz",
-  "Taylor Brooks",
-];
 const validStatuses = new Set<TicketStatus>([
   "open",
   "in_progress",
@@ -272,7 +281,13 @@ export function updateMockTicket(
   actor: string,
   update:
     | { type: "status"; status: TicketStatus }
-    | { type: "assignment"; assignee: string }
+    | { type: "assignment"; department: string; assignee: string }
+    | {
+        type: "escalation";
+        level: 1 | 2 | 3;
+        assignedTo: string;
+        reason: string;
+      }
     | {
         type: "progress";
         progress: TicketProgress;
@@ -281,6 +296,34 @@ export function updateMockTicket(
   const ticket = getMockTicket(ticketId);
   if (!ticket) {
     return { success: false as const, error: "Ticket could not be found." };
+  }
+  if (
+    update.type === "assignment" &&
+    update.department === ticket.department &&
+    update.assignee === ticket.assignee
+  ) {
+    return { success: true as const, ticket };
+  }
+  if (
+    update.type === "escalation" &&
+    (update.level !== (ticket.escalationLevel ?? 0) + 1 ||
+      ticket.escalationHistory?.some(
+        (escalation) => escalation.level === update.level,
+      ))
+  ) {
+    return {
+      success: false as const,
+      error: "This escalation level has already been used or is out of sequence.",
+    };
+  }
+  if (
+    update.type === "escalation" &&
+    (!update.assignedTo.trim() || !update.reason.trim())
+  ) {
+    return {
+      success: false as const,
+      error: "Choose an escalation assignee and provide a reason.",
+    };
   }
 
   const updated = normalizeTicket(ticket);
@@ -298,17 +341,25 @@ export function updateMockTicket(
         ? {
             id: createId(),
             type: "assigned",
-            message: `Assigned to ${update.assignee}`,
+            message: assignmentActivityMessage(ticket, update),
             actor,
             createdAt,
           }
-        : {
-            id: createId(),
-            type: "progress",
-            message: `Progress updated to ${update.progress.percentage}%`,
-            actor,
-            createdAt,
-          };
+        : update.type === "escalation"
+          ? {
+              id: createId(),
+              type: "escalation",
+              message: `Escalated to ${escalationLevelLabel(update.level)} · assigned to ${update.assignedTo.trim()} · ${update.reason.trim()}`,
+              actor,
+              createdAt,
+            }
+          : {
+              id: createId(),
+              type: "progress",
+              message: `Progress updated to ${update.progress.percentage}%`,
+              actor,
+              createdAt,
+            };
 
   if (update.type === "status") {
     updated.status = update.status;
@@ -324,7 +375,20 @@ export function updateMockTicket(
       updated.progress = { ...updated.progress!, percentage: 0 };
     }
   } else if (update.type === "assignment") {
+    updated.department = update.department;
     updated.assignee = update.assignee;
+  } else if (update.type === "escalation") {
+    updated.escalationLevel = update.level;
+    updated.escalationHistory = [
+      ...updated.escalationHistory!,
+      {
+        level: update.level,
+        actor,
+        assignedTo: update.assignedTo.trim(),
+        reason: update.reason.trim(),
+        createdAt,
+      },
+    ];
   } else {
     updated.progress = update.progress;
   }
@@ -349,6 +413,9 @@ export function addMockTicketComment(
     ...updated.comments!,
     { id: createId(), author: actor, role, body: body.trim(), createdAt },
   ];
+  if (role !== "User" && !updated.firstResponseAt) {
+    updated.firstResponseAt = createdAt;
+  }
   updated.activity = [
     ...updated.activity!,
     {
@@ -475,6 +542,26 @@ function normalizeTicket(ticket: MockTicket): MockTicket {
         : []),
     activity,
     progress,
+    firstResponseAt:
+      typeof ticket.firstResponseAt === "string" &&
+      Number.isFinite(Date.parse(ticket.firstResponseAt))
+        ? ticket.firstResponseAt
+        : undefined,
+    escalationLevel:
+      ticket.escalationLevel !== undefined &&
+      [0, 1, 2, 3].includes(ticket.escalationLevel)
+        ? ticket.escalationLevel
+        : 0,
+    escalationHistory:
+      ticket.escalationHistory
+        ?.filter(isStoredTicketEscalation)
+        .map((item) => ({
+          level: item.level,
+          actor: item.actor,
+          assignedTo: item.assignedTo ?? "Unassigned",
+          reason: item.reason ?? "No reason recorded",
+          createdAt: item.createdAt,
+        })) ?? [],
   };
 }
 
@@ -495,12 +582,36 @@ function isTicketActivity(value: unknown): value is TicketActivity {
   const activity = value as Record<string, unknown>;
   return (
     typeof activity.id === "string" &&
-    ["created", "assigned", "status", "progress", "comment"].includes(
+    [
+      "created",
+      "assigned",
+      "status",
+      "progress",
+      "comment",
+      "escalation",
+    ].includes(
       activity.type as string,
     ) &&
     typeof activity.message === "string" &&
     typeof activity.actor === "string" &&
     typeof activity.createdAt === "string"
+  );
+}
+
+function isStoredTicketEscalation(
+  value: unknown,
+): value is Omit<TicketEscalation, "assignedTo" | "reason"> &
+  Partial<Pick<TicketEscalation, "assignedTo" | "reason">> {
+  if (typeof value !== "object" || value === null) return false;
+  const escalation = value as Record<string, unknown>;
+  return (
+    [1, 2, 3].includes(escalation.level as number) &&
+    typeof escalation.actor === "string" &&
+    (escalation.assignedTo === undefined ||
+      typeof escalation.assignedTo === "string") &&
+    (escalation.reason === undefined ||
+      typeof escalation.reason === "string") &&
+    typeof escalation.createdAt === "string"
   );
 }
 
@@ -510,6 +621,28 @@ function statusLabel(status: TicketStatus) {
     : status === "pending"
       ? "On Hold"
       : status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+export function escalationLevelLabel(level: 0 | 1 | 2 | 3) {
+  return [
+    "No escalation",
+    "Level 1 · Team lead",
+    "Level 2 · Department head",
+    "Level 3 · Executive",
+  ][level];
+}
+
+function assignmentActivityMessage(
+  ticket: MockTicket,
+  assignment: { department: string; assignee: string },
+) {
+  if (ticket.department !== assignment.department) {
+    return `Reassigned from ${ticket.department} / ${ticket.assignee} to ${assignment.department} / ${assignment.assignee}`;
+  }
+  if (ticket.assignee === "Unassigned") {
+    return `Assigned to ${assignment.assignee} in ${assignment.department}`;
+  }
+  return `Reassigned from ${ticket.assignee} to ${assignment.assignee} in ${assignment.department}`;
 }
 
 function createId() {
@@ -552,6 +685,26 @@ function isMockTicket(value: unknown): value is MockTicket {
     ticket.activity !== undefined &&
     (!Array.isArray(ticket.activity) ||
       !ticket.activity.every(isTicketActivity))
+  ) {
+    return false;
+  }
+  if (
+    ticket.firstResponseAt !== undefined &&
+    (typeof ticket.firstResponseAt !== "string" ||
+      !Number.isFinite(Date.parse(ticket.firstResponseAt)))
+  ) {
+    return false;
+  }
+  if (
+    ticket.escalationLevel !== undefined &&
+    ![0, 1, 2, 3].includes(ticket.escalationLevel as number)
+  ) {
+    return false;
+  }
+  if (
+    ticket.escalationHistory !== undefined &&
+    (!Array.isArray(ticket.escalationHistory) ||
+      !ticket.escalationHistory.every(isStoredTicketEscalation))
   ) {
     return false;
   }

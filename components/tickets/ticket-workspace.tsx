@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -14,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Surface, SurfaceHeader } from "@/components/ui/surface";
 import { TicketStatusBadge } from "@/components/tickets/ticket-status-badge";
+import { TicketSlaPanel } from "@/components/sla/ticket-sla-panel";
 import {
   getMockSessionSnapshot,
   getMockRoleLabel,
@@ -23,13 +25,18 @@ import {
 import {
   addMockTicketComment,
   getMockTicketsSnapshot,
-  mockTicketAgents,
   parseMockTicketsSnapshot,
   subscribeToMockTickets,
   updateMockTicket,
+  escalationLevelLabel,
   type MockTicket,
   type TicketActivity,
 } from "@/lib/mock/tickets";
+import {
+  getMockDepartmentsSnapshot,
+  parseMockDepartmentsSnapshot,
+  subscribeToMockDepartments,
+} from "@/lib/mock/departments";
 import type { TicketStatus } from "@/lib/types/dashboard";
 import { cn } from "@/lib/utils";
 
@@ -63,8 +70,15 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
   const ticket = parseMockTicketsSnapshot(ticketsSnapshot).find(
     (item) => item.id === ticketId,
   );
+  const departmentsSnapshot = useSyncExternalStore(
+    subscribeToMockDepartments,
+    getMockDepartmentsSnapshot,
+    () => "[]",
+  );
+  const departments = parseMockDepartmentsSnapshot(departmentsSnapshot);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [escalationDialogOpen, setEscalationDialogOpen] = useState(false);
   const canManage = Boolean(user && roleCanManage.has(user.role));
   const isRequester = Boolean(
     user &&
@@ -76,7 +90,13 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
   function applyUpdate(
     update:
       | { type: "status"; status: TicketStatus }
-      | { type: "assignment"; assignee: string }
+      | { type: "assignment"; department: string; assignee: string }
+      | {
+          type: "escalation";
+          level: 1 | 2 | 3;
+          assignedTo: string;
+          reason: string;
+        }
       | {
           type: "progress";
           progress: NonNullable<MockTicket["progress"]>;
@@ -140,6 +160,25 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
     });
   }
 
+  function submitEscalation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !ticket || !canManage || nextEscalationLevel === null) return;
+    const formData = new FormData(event.currentTarget);
+    const result = updateMockTicket(ticketId, user.name, {
+      type: "escalation",
+      level: nextEscalationLevel,
+      assignedTo: String(formData.get("assignedTo") ?? ""),
+      reason: String(formData.get("reason") ?? ""),
+    });
+    if (!result.success) {
+      setError(result.error);
+      return;
+    }
+    setError("");
+    setNotice("Ticket escalation recorded.");
+    setEscalationDialogOpen(false);
+  }
+
   if (!user) {
     return (
       <div className="mx-auto max-w-7xl py-10 text-sm text-muted-foreground">
@@ -179,6 +218,18 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
       new Date(second.createdAt).getTime() -
       new Date(first.createdAt).getTime(),
   );
+  const assignedDepartment = departments.find(
+    (department) => department.name === ticket.department,
+  );
+  const currentEscalationLevel = ticket.escalationLevel ?? 0;
+  const nextEscalationLevel =
+    currentEscalationLevel === 0
+      ? 1
+      : currentEscalationLevel === 1
+        ? 2
+        : currentEscalationLevel === 2
+          ? 3
+          : null;
 
   return (
     <div className="mx-auto flex w-full max-w-7xl min-w-0 flex-col gap-6">
@@ -343,9 +394,62 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
               ) : null}
             </div>
           </Surface>
+          <TicketSlaPanel ticket={ticket} />
         </div>
 
         <div className="flex min-w-0 flex-col gap-6">
+          <Surface>
+            <SurfaceHeader
+              title="Escalation"
+              description="Escalation decisions are saved to this ticket's mock history."
+            />
+            <div className="space-y-4 p-5">
+              <p className="text-sm font-medium">
+                {escalationLevelLabel(ticket.escalationLevel ?? 0)}
+              </p>
+              {canManage && nextEscalationLevel !== null ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    setError("");
+                    setEscalationDialogOpen(true);
+                  }}
+                >
+                  <AlertTriangle className="size-4" />
+                  Escalate to level {nextEscalationLevel}
+                </Button>
+              ) : null}
+              {(ticket.escalationHistory ?? []).length > 0 ? (
+                <ol className="space-y-3 border-t border-border pt-4">
+                  {[...(ticket.escalationHistory ?? [])]
+                    .reverse()
+                    .map((item, index) => (
+                      <li
+                        key={`${item.createdAt}-${item.level}-${index}`}
+                        className="text-xs"
+                      >
+                        <span className="block font-medium">
+                          {escalationLevelLabel(item.level)}
+                        </span>
+                        <span className="mt-1 block text-muted-foreground">
+                          Assigned to {item.assignedTo} · {item.actor} ·{" "}
+                          {formatDateTime(item.createdAt)}
+                        </span>
+                        <span className="mt-1 block text-muted-foreground">
+                          Reason: {item.reason}
+                        </span>
+                      </li>
+                    ))}
+                </ol>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No escalation history.
+                </p>
+              )}
+            </div>
+          </Surface>
           <Surface>
             <SurfaceHeader
               title="Workflow"
@@ -389,10 +493,49 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
               {canManage ? (
                 <div>
                   <label
-                    htmlFor="ticket-assignee"
+                    htmlFor="ticket-department"
                     className="mb-2 block text-sm font-medium"
                   >
-                    Assignee
+                    Department
+                  </label>
+                  <select
+                    id="ticket-department"
+                    value={ticket.department}
+                    onChange={(event) => {
+                      const department = departments.find(
+                        (item) => item.name === event.target.value,
+                      );
+                      const assignee = department?.members.some(
+                        (member) => member.name === ticket.assignee,
+                      )
+                        ? ticket.assignee
+                        : "Unassigned";
+                      applyUpdate({
+                        type: "assignment",
+                        department: event.target.value,
+                        assignee,
+                      });
+                    }}
+                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    {!departments.some(
+                      (item) => item.name === ticket.department,
+                    ) ? (
+                      <option value={ticket.department}>
+                        {ticket.department}
+                      </option>
+                    ) : null}
+                    {departments.map((department) => (
+                      <option key={department.id} value={department.name}>
+                        {department.name}
+                      </option>
+                    ))}
+                  </select>
+                  <label
+                    htmlFor="ticket-assignee"
+                    className="mt-4 mb-2 block text-sm font-medium"
+                  >
+                    Team member
                   </label>
                   <select
                     id="ticket-assignee"
@@ -400,16 +543,23 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
                     onChange={(event) =>
                       applyUpdate({
                         type: "assignment",
+                        department: ticket.department,
                         assignee: event.target.value,
                       })
                     }
                     className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                   >
                     <option value="Unassigned">Unassigned</option>
-                    {mockTicketAgents.map((agent) => (
-                      <option key={agent} value={agent}>
-                        {agent}
-                      </option>
+                    {ticket.assignee !== "Unassigned" &&
+                    !assignedDepartment?.members.some(
+                      (member) => member.name === ticket.assignee,
+                    ) ? (
+                      <option value={ticket.assignee}>{ticket.assignee}</option>
+                    ) : null}
+                    {assignedDepartment?.members.map((member) => (
+                        <option key={member.id} value={member.name}>
+                          {member.name}
+                        </option>
                     ))}
                   </select>
                 </div>
@@ -598,6 +748,70 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
           </Surface>
         </div>
       </div>
+      {escalationDialogOpen && nextEscalationLevel !== null ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="escalation-dialog-title"
+            className="w-full max-w-lg rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+          >
+            <h2 id="escalation-dialog-title" className="text-lg font-semibold">
+              Escalate to Level {nextEscalationLevel}
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Record who will take the escalation and why it is being raised.
+            </p>
+            <form className="mt-5 flex flex-col gap-4" onSubmit={submitEscalation}>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                Assigned person
+                <select
+                  name="assignedTo"
+                  required
+                  defaultValue=""
+                  className="h-10 rounded-lg border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <option value="" disabled>
+                    Select a team member
+                  </option>
+                  {assignedDepartment?.members.map((member) => (
+                    <option key={member.id} value={member.name}>
+                      {member.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                Escalation reason
+                <textarea
+                  name="reason"
+                  required
+                  minLength={3}
+                  maxLength={500}
+                  rows={3}
+                  placeholder="Describe why this ticket needs escalation"
+                  className="resize-y rounded-lg border border-input bg-background px-3 py-2 text-sm font-normal outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              </label>
+              {error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEscalationDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit">Record escalation</Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
       <p className="text-center text-xs text-muted-foreground">
         Mock ticket workflow · Changes are stored in this browser only.
       </p>
@@ -633,6 +847,8 @@ function ActivityItem({
             ? "bg-blue-50 text-blue-700"
             : item.type === "assigned"
               ? "bg-violet-50 text-violet-700"
+              : item.type === "escalation"
+                ? "bg-amber-50 text-amber-800"
               : item.type === "progress"
                 ? "bg-emerald-50 text-emerald-700"
                 : "bg-muted text-muted-foreground",
@@ -644,6 +860,8 @@ function ActivityItem({
           <UserRound className="size-3.5" />
         ) : item.type === "progress" ? (
           <Check className="size-3.5" />
+        ) : item.type === "escalation" ? (
+          <AlertTriangle className="size-3.5" />
         ) : item.type === "comment" ? (
           <MessageSquare className="size-3.5" />
         ) : (

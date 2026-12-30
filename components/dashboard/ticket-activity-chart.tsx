@@ -12,12 +12,18 @@ import {
 import { Surface, SurfaceHeader } from "@/components/ui/surface";
 import type { ActivityPoint } from "@/lib/types/dashboard";
 
-export function TicketActivityChart({ data }: { data: ActivityPoint[] }) {
+export function TicketActivityChart({
+  data,
+  description = "Sample data · opened and resolved over the last 14 days",
+}: {
+  data: ActivityPoint[];
+  description?: string;
+}) {
   return (
     <Surface>
       <SurfaceHeader
         title="Ticket activity"
-        description="Sample data · opened and resolved over the last 14 days"
+        description={description}
       />
       <div className="px-2 pt-4 pb-2 sm:px-4">
         <div className="mb-3 flex items-center gap-4 px-2 text-xs text-muted-foreground">
