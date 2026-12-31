@@ -52,10 +52,22 @@ export function AppShell({ children }: { children: ReactNode }) {
     const rolePath = getMockRolePath(currentUser.role);
     const isRoleRoute =
       pathname === rolePath || pathname.startsWith(`${rolePath}/`);
+    const canManageTicketQueue = mainNav.some(
+      (item) =>
+        item.href === "/tickets" && item.roles.includes(currentUser.role),
+    );
+    const isOwnTicketDetail =
+      currentUser.role === "user" &&
+      pathname.startsWith("/tickets/") &&
+      pathname !== "/tickets/new";
     const isTicketRoute =
-      pathname === "/tickets" ||
-      pathname === "/my-tickets" ||
-      pathname.startsWith("/tickets/");
+      (pathname === "/my-tickets" && currentUser.role === "user") ||
+      (pathname === "/tickets" && canManageTicketQueue) ||
+      ((pathname === "/tickets/new" || isOwnTicketDetail) &&
+        (canManageTicketQueue || currentUser.role === "user")) ||
+      (pathname.startsWith("/tickets/") &&
+        pathname !== "/tickets/new" &&
+        canManageTicketQueue);
     const isTeamsRoute =
       pathname === "/teams" &&
       mainNav.some(

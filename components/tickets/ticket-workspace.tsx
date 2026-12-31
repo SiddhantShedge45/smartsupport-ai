@@ -1,21 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useSyncExternalStore, type FormEvent } from "react";
+import {
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   Check,
+  ChevronDown,
   CircleDot,
   Clock3,
   MessageSquare,
+  MoreHorizontal,
   UserRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Surface, SurfaceHeader } from "@/components/ui/surface";
 import { TicketStatusBadge } from "@/components/tickets/ticket-status-badge";
 import { TicketSlaPanel } from "@/components/sla/ticket-sla-panel";
+import { useCurrentTime } from "@/components/sla/use-current-time";
 import {
   getMockSessionSnapshot,
   getMockRoleLabel,
@@ -29,15 +36,26 @@ import {
   subscribeToMockTickets,
   updateMockTicket,
   escalationLevelLabel,
+  ticketCategories,
   type MockTicket,
   type TicketActivity,
 } from "@/lib/mock/tickets";
+import {
+  getSlaPoliciesSnapshot,
+  getTicketSla,
+  parseSlaPoliciesSnapshot,
+  slaPriorityLabels,
+  subscribeToSlaPolicies,
+} from "@/lib/mock/sla";
 import {
   getMockDepartmentsSnapshot,
   parseMockDepartmentsSnapshot,
   subscribeToMockDepartments,
 } from "@/lib/mock/departments";
-import type { TicketStatus } from "@/lib/types/dashboard";
+import type {
+  TicketPriority,
+  TicketStatus,
+} from "@/lib/types/dashboard";
 import { cn } from "@/lib/utils";
 
 const workflowStatuses: Array<{ value: TicketStatus; label: string }> = [
@@ -46,6 +64,15 @@ const workflowStatuses: Array<{ value: TicketStatus; label: string }> = [
   { value: "pending", label: "On Hold" },
   { value: "resolved", label: "Resolved" },
   { value: "closed", label: "Closed" },
+];
+const editableStatuses = workflowStatuses.filter(
+  (status) => status.value !== "closed",
+);
+const ticketPriorities: TicketPriority[] = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
 ];
 
 const roleCanManage = new Set([
@@ -56,6 +83,7 @@ const roleCanManage = new Set([
 ]);
 
 export function TicketWorkspace({ ticketId }: { ticketId: string }) {
+  const now = useCurrentTime();
   const sessionSnapshot = useSyncExternalStore(
     subscribeToMockSession,
     getMockSessionSnapshot,
@@ -76,9 +104,19 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
     () => "[]",
   );
   const departments = parseMockDepartmentsSnapshot(departmentsSnapshot);
+  const slaPolicySnapshot = useSyncExternalStore(
+    subscribeToSlaPolicies,
+    getSlaPoliciesSnapshot,
+    () => "",
+  );
+  const slaPolicies = parseSlaPoliciesSnapshot(slaPolicySnapshot);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [escalationDialogOpen, setEscalationDialogOpen] = useState(false);
+  const [assignmentDialogOpen, setAssignmentDialogOpen] = useState(false);
+  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
+  const [assignmentDepartment, setAssignmentDepartment] = useState("");
+  const [assignmentAssignee, setAssignmentAssignee] = useState("");
   const canManage = Boolean(user && roleCanManage.has(user.role));
   const isRequester = Boolean(
     user &&
@@ -91,6 +129,8 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
     update:
       | { type: "status"; status: TicketStatus }
       | { type: "assignment"; department: string; assignee: string }
+      | { type: "priority"; priority: TicketPriority }
+      | { type: "category"; category: string }
       | {
           type: "escalation";
           level: 1 | 2 | 3;
@@ -102,7 +142,7 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
           progress: NonNullable<MockTicket["progress"]>;
         },
   ) {
-    if (!user) return;
+    if (!user || !canManage) return;
     setError("");
     setNotice("");
     const result = updateMockTicket(ticketId, user.name, update);
@@ -110,12 +150,12 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
       setError(result.error);
       return;
     }
-    setNotice("Ticket workflow updated.");
+    setNotice("Ticket updated.");
   }
 
   function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!user) return;
+    if (!user || (!canManage && !isRequester)) return;
 
     const formData = new FormData(event.currentTarget);
     const body = String(formData.get("comment") ?? "").trim();
@@ -123,6 +163,7 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
       setError("Enter a reply before posting.");
       return;
     }
+
     const result = addMockTicketComment(
       ticketId,
       user.name,
@@ -136,6 +177,54 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
     event.currentTarget.reset();
     setError("");
     setNotice("Reply added to the conversation.");
+  }
+
+  function submitAssignment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !ticket || !canManage) return;
+    const result = updateMockTicket(ticketId, user.name, {
+      type: "assignment",
+      department: assignmentDepartment,
+      assignee: assignmentAssignee,
+    });
+    if (!result.success) {
+      setError(result.error);
+      return;
+    }
+    setError("");
+    setNotice("Ticket assignment updated.");
+    setAssignmentDialogOpen(false);
+  }
+
+  function submitClosure(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !ticket || !canManage) return;
+    const formData = new FormData(event.currentTarget);
+    const closureSummary = String(formData.get("closureSummary") ?? "").trim();
+    if (closureSummary.length < 3) {
+      setError("Enter a closure summary of at least 3 characters.");
+      return;
+    }
+    const result = updateMockTicket(ticketId, user.name, {
+      type: "status",
+      status: "closed",
+      closureSummary,
+    });
+    if (!result.success) {
+      setError(result.error);
+      return;
+    }
+    setError("");
+    setNotice("Ticket closed.");
+    setCloseDialogOpen(false);
+  }
+
+  function openAssignmentDialog() {
+    if (!ticket || !canManage) return;
+    setAssignmentDepartment(ticket.department);
+    setAssignmentAssignee(ticket.assignee);
+    setError("");
+    setAssignmentDialogOpen(true);
   }
 
   function submitProgress(event: FormEvent<HTMLFormElement>) {
@@ -212,7 +301,7 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
     blockers: "",
     expectedCompletionDate: "",
   };
-  const canReply = user.role !== "user" || isRequester;
+  const canReply = canManage || isRequester;
   const lastActivity = [...(ticket.activity ?? [])].sort(
     (first, second) =>
       new Date(second.createdAt).getTime() -
@@ -221,6 +310,20 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
   const assignedDepartment = departments.find(
     (department) => department.name === ticket.department,
   );
+  const sla = getTicketSla(ticket, now, slaPolicies);
+  const updatedAt =
+    ticket.updatedAt ??
+    lastActivity[0]?.createdAt ??
+    ticket.createdAt;
+  const closedAt =
+    ticket.closedAt ??
+    (ticket.status === "closed"
+      ? lastActivity.find(
+          (item) =>
+            item.type === "status" &&
+            /(?:to|set to) Closed/i.test(item.message),
+        )?.createdAt
+      : undefined);
   const currentEscalationLevel = ticket.escalationLevel ?? 0;
   const nextEscalationLevel =
     currentEscalationLevel === 0
@@ -241,22 +344,114 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
           <ArrowLeft className="size-4" />
           Back to tickets
         </Link>
-        <div className="mt-4 flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold tracking-wide text-primary uppercase">
-              {ticket.id} · {ticket.category}
-            </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-              {ticket.subject}
-            </h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <TicketStatusBadge status={ticket.status} />
-            <span className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
-              {ticket.priority.charAt(0).toUpperCase() +
-                ticket.priority.slice(1)}{" "}
-              priority
-            </span>
+        <div className="mt-4 flex flex-col gap-4">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold tracking-wide text-primary uppercase">
+                {ticket.id}
+              </p>
+              <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+                {ticket.subject}
+              </h1>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <TicketStatusBadge status={ticket.status} />
+                <span className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
+                  {slaPriorityLabels[ticket.priority]} priority
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {canReply ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    document
+                      .getElementById("ticket-conversation")
+                      ?.scrollIntoView({ behavior: "smooth" })
+                  }
+                >
+                  <MessageSquare className="size-4" />
+                  Reply
+                </Button>
+              ) : null}
+              {canManage ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={openAssignmentDialog}
+                  >
+                    <UserRound className="size-4" />
+                    {ticket.assignee === "Unassigned" ? "Assign" : "Reassign"}
+                  </Button>
+                  {ticket.status !== "closed" ? (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      onClick={() => {
+                        setError("");
+                        setCloseDialogOpen(true);
+                      }}
+                    >
+                      Close Ticket
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              <details className="relative">
+                <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+                  <MoreHorizontal className="size-4" />
+                  More actions
+                  <ChevronDown className="size-3.5" />
+                </summary>
+                <div className="absolute right-0 z-20 mt-2 min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg">
+                  {canManage &&
+                  ticket.status !== "resolved" &&
+                  ticket.status !== "closed" ? (
+                    <button
+                      type="button"
+                      className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                      onClick={() =>
+                        applyUpdate({ type: "status", status: "resolved" })
+                      }
+                    >
+                      Mark as resolved
+                    </button>
+                  ) : null}
+                  {canManage &&
+                  (ticket.status === "resolved" ||
+                    ticket.status === "closed") ? (
+                    <button
+                      type="button"
+                      className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                      onClick={() =>
+                        applyUpdate({ type: "status", status: "open" })
+                      }
+                    >
+                      Reopen ticket
+                    </button>
+                  ) : null}
+                  {canManage && nextEscalationLevel !== null ? (
+                    <button
+                      type="button"
+                      className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                      onClick={() => {
+                        setError("");
+                        setEscalationDialogOpen(true);
+                      }}
+                    >
+                      Escalate ticket
+                    </button>
+                  ) : null}
+                  {!canManage ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      No additional actions available.
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+            </div>
           </div>
         </div>
       </div>
@@ -278,55 +473,206 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
         </p>
       ) : null}
 
+      <Surface>
+        <SurfaceHeader
+          title="Ticket details"
+          description="Key request information and current ownership."
+        />
+        <dl className="grid gap-x-6 gap-y-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+          <TicketDetailField label="Requester" value={ticket.requester} />
+          <TicketDetailField label="Department">
+            {canManage ? (
+              <select
+                aria-label="Department"
+                value={ticket.department}
+                onChange={(event) => {
+                  const department = departments.find(
+                    (item) => item.name === event.target.value,
+                  );
+                  const assignee = department?.members.some(
+                    (member) => member.name === ticket.assignee,
+                  )
+                    ? ticket.assignee
+                    : "Unassigned";
+                  applyUpdate({
+                    type: "assignment",
+                    department: event.target.value,
+                    assignee,
+                  });
+                }}
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {!departments.some(
+                  (item) => item.name === ticket.department,
+                ) ? (
+                  <option value={ticket.department}>{ticket.department}</option>
+                ) : null}
+                {departments.map((department) => (
+                  <option key={department.id} value={department.name}>
+                    {department.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              ticket.department
+            )}
+          </TicketDetailField>
+          <TicketDetailField label="Assigned technician">
+            {canManage ? (
+              <select
+                aria-label="Assigned technician"
+                value={ticket.assignee}
+                onChange={(event) =>
+                  applyUpdate({
+                    type: "assignment",
+                    department: ticket.department,
+                    assignee: event.target.value,
+                  })
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <option value="Unassigned">Unassigned</option>
+                {ticket.assignee !== "Unassigned" &&
+                !assignedDepartment?.members.some(
+                  (member) => member.name === ticket.assignee,
+                ) ? (
+                  <option value={ticket.assignee}>{ticket.assignee}</option>
+                ) : null}
+                {assignedDepartment?.members.map((member) => (
+                  <option key={member.id} value={member.name}>
+                    {member.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              ticket.assignee
+            )}
+          </TicketDetailField>
+          <TicketDetailField label="Priority">
+            {canManage ? (
+              <select
+                aria-label="Priority"
+                value={ticket.priority}
+                onChange={(event) =>
+                  applyUpdate({
+                    type: "priority",
+                    priority: event.target.value as TicketPriority,
+                  })
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {ticketPriorities.map((priority) => (
+                  <option key={priority} value={priority}>
+                    {slaPriorityLabels[priority]}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              slaPriorityLabels[ticket.priority]
+            )}
+          </TicketDetailField>
+          <TicketDetailField label="Category">
+            {canManage ? (
+              <select
+                aria-label="Category"
+                value={ticket.category}
+                onChange={(event) =>
+                  applyUpdate({ type: "category", category: event.target.value })
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {!ticketCategories.includes(
+                  ticket.category as (typeof ticketCategories)[number],
+                ) ? (
+                  <option value={ticket.category}>{ticket.category}</option>
+                ) : null}
+                {ticketCategories.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              ticket.category
+            )}
+          </TicketDetailField>
+          <TicketDetailField label="Status">
+            {canManage ? (
+              <select
+                aria-label="Status"
+                value={ticket.status}
+                onChange={(event) =>
+                  applyUpdate({
+                    type: "status",
+                    status: event.target.value as TicketStatus,
+                  })
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {editableStatuses.map((status) => (
+                  <option key={status.value} value={status.value}>
+                    {status.label}
+                  </option>
+                ))}
+                {ticket.status === "closed" ? (
+                  <option value="closed">Closed</option>
+                ) : null}
+              </select>
+            ) : (
+              statusLabel(ticket.status)
+            )}
+          </TicketDetailField>
+          <TicketDetailField
+            label="Created"
+            value={formatDateTime(ticket.createdAt)}
+          />
+          <TicketDetailField
+            label="Updated"
+            value={formatDateTime(updatedAt)}
+          />
+          <TicketDetailField
+            label="SLA due date"
+            value={formatDateTime(sla.resolutionDeadline)}
+          />
+          <TicketDetailField label="Time spent" value="Not tracked" />
+          <TicketDetailField
+            label="Closed"
+            value={closedAt ? formatDateTime(closedAt) : "Not closed"}
+          />
+          <TicketDetailField label="Ticket ID" value={ticket.id} />
+        </dl>
+        {ticket.closureSummary ? (
+          <div className="border-t border-border px-5 py-3">
+            <p className="text-xs text-muted-foreground">Closure summary</p>
+            <p className="mt-1 text-sm">{ticket.closureSummary}</p>
+          </div>
+        ) : null}
+        <div className="border-t border-border p-5">
+          <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
+            {ticket.description}
+          </p>
+          {ticket.attachments.length > 0 ? (
+            <ul className="mt-4 flex flex-wrap gap-2">
+              {ticket.attachments.map((file) => (
+                <li
+                  key={file}
+                  className="rounded-md bg-muted px-2.5 py-1.5 text-xs text-muted-foreground"
+                >
+                  {file}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </Surface>
+
       <div className="grid min-w-0 gap-6 xl:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-6 xl:col-span-2">
-          <Surface>
-            <SurfaceHeader
-              title="Ticket details"
-              description="Request information and current ownership."
-            />
-            <div className="space-y-5 p-5">
-              <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
-                {ticket.description}
-              </p>
-              <dl className="grid gap-x-6 gap-y-4 rounded-lg border border-border bg-background p-4 sm:grid-cols-2">
-                <TicketField label="Requester" value={ticket.requester} />
-                <TicketField label="Department" value={ticket.department} />
-                <TicketField label="Priority" value={ticket.priority} />
-                <TicketField label="Assignee" value={ticket.assignee} />
-                <TicketField
-                  label="Created"
-                  value={formatDateTime(ticket.createdAt)}
-                />
-                <TicketField
-                  label="Last updated"
-                  value={formatDateTime(lastActivity[0]?.createdAt ?? ticket.createdAt)}
-                />
-                <TicketField label="Status" value={statusLabel(ticket.status)} />
-                <TicketField label="Ticket ID" value={ticket.id} />
-              </dl>
-              {ticket.attachments.length > 0 ? (
-                <div>
-                  <h3 className="text-sm font-medium">Attachments</h3>
-                  <ul className="mt-2 flex flex-wrap gap-2">
-                    {ticket.attachments.map((file) => (
-                      <li
-                        key={file}
-                        className="rounded-md bg-muted px-2.5 py-1.5 text-xs text-muted-foreground"
-                      >
-                        {file}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
-          </Surface>
-
+          <div id="ticket-conversation" />
           <Surface>
             <SurfaceHeader
               title="Conversation"
-              description="Replies from the requester and support team."
+              description="Requester messages, technician replies, and system history."
             />
             <div className="space-y-4 p-5">
               {(ticket.comments ?? []).length === 0 ? (
@@ -387,11 +733,35 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
                   <div className="flex justify-end">
                     <Button type="submit" className="gap-2">
                       <MessageSquare className="size-4" />
-                      Post reply
+                      Send
                     </Button>
                   </div>
                 </form>
               ) : null}
+              <div className="border-t border-border pt-4">
+                <h3 className="text-sm font-semibold">System activity</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Assignment, status, priority, escalation, and progress changes.
+                </p>
+                {lastActivity.filter((item) => item.type !== "comment").length >
+                0 ? (
+                  <ol className="mt-4 space-y-4">
+                    {lastActivity
+                      .filter((item) => item.type !== "comment")
+                      .map((item, index, entries) => (
+                        <ActivityItem
+                          key={item.id}
+                          item={item}
+                          isLast={index === entries.length - 1}
+                        />
+                      ))}
+                  </ol>
+                ) : (
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    No system activity yet.
+                  </p>
+                )}
+              </div>
             </div>
           </Surface>
           <TicketSlaPanel ticket={ticket} />
@@ -450,178 +820,6 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
               )}
             </div>
           </Surface>
-          <Surface>
-            <SurfaceHeader
-              title="Workflow"
-              description={
-                canManage
-                  ? "Update ticket status and ownership."
-                  : "Current status and ownership."
-              }
-            />
-            <div className="space-y-5 p-5">
-              <div>
-                <label
-                  htmlFor="ticket-status"
-                  className="mb-2 block text-sm font-medium"
-                >
-                  Status
-                </label>
-                {canManage ? (
-                  <select
-                    id="ticket-status"
-                    value={ticket.status}
-                    onChange={(event) =>
-                      applyUpdate({
-                        type: "status",
-                        status: event.target.value as TicketStatus,
-                      })
-                    }
-                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    {workflowStatuses.map((status) => (
-                      <option key={status.value} value={status.value}>
-                        {status.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <TicketStatusBadge status={ticket.status} />
-                )}
-              </div>
-
-              {canManage ? (
-                <div>
-                  <label
-                    htmlFor="ticket-department"
-                    className="mb-2 block text-sm font-medium"
-                  >
-                    Department
-                  </label>
-                  <select
-                    id="ticket-department"
-                    value={ticket.department}
-                    onChange={(event) => {
-                      const department = departments.find(
-                        (item) => item.name === event.target.value,
-                      );
-                      const assignee = department?.members.some(
-                        (member) => member.name === ticket.assignee,
-                      )
-                        ? ticket.assignee
-                        : "Unassigned";
-                      applyUpdate({
-                        type: "assignment",
-                        department: event.target.value,
-                        assignee,
-                      });
-                    }}
-                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    {!departments.some(
-                      (item) => item.name === ticket.department,
-                    ) ? (
-                      <option value={ticket.department}>
-                        {ticket.department}
-                      </option>
-                    ) : null}
-                    {departments.map((department) => (
-                      <option key={department.id} value={department.name}>
-                        {department.name}
-                      </option>
-                    ))}
-                  </select>
-                  <label
-                    htmlFor="ticket-assignee"
-                    className="mt-4 mb-2 block text-sm font-medium"
-                  >
-                    Team member
-                  </label>
-                  <select
-                    id="ticket-assignee"
-                    value={ticket.assignee}
-                    onChange={(event) =>
-                      applyUpdate({
-                        type: "assignment",
-                        department: ticket.department,
-                        assignee: event.target.value,
-                      })
-                    }
-                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    <option value="Unassigned">Unassigned</option>
-                    {ticket.assignee !== "Unassigned" &&
-                    !assignedDepartment?.members.some(
-                      (member) => member.name === ticket.assignee,
-                    ) ? (
-                      <option value={ticket.assignee}>{ticket.assignee}</option>
-                    ) : null}
-                    {assignedDepartment?.members.map((member) => (
-                        <option key={member.id} value={member.name}>
-                          {member.name}
-                        </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <TicketField label="Assignee" value={ticket.assignee} />
-              )}
-
-              {canManage ? (
-                <div className="flex flex-wrap gap-2 border-t border-border pt-4">
-                  {ticket.status !== "resolved" &&
-                  ticket.status !== "closed" ? (
-                    <Button
-                      type="button"
-                      className="gap-2"
-                      onClick={() =>
-                        applyUpdate({ type: "status", status: "resolved" })
-                      }
-                    >
-                      <Check className="size-4" />
-                      Resolve ticket
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="gap-2"
-                      onClick={() =>
-                        applyUpdate({ type: "status", status: "open" })
-                      }
-                    >
-                      <ArrowRight className="size-4" />
-                      Reopen ticket
-                    </Button>
-                  )}
-                  {ticket.status !== "closed" ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        applyUpdate({ type: "status", status: "closed" })
-                      }
-                    >
-                      Close
-                    </Button>
-                  ) : null}
-                </div>
-              ) : user.role === "user" &&
-                (ticket.status === "resolved" ||
-                  ticket.status === "closed") ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    applyUpdate({ type: "status", status: "open" })
-                  }
-                >
-                  Reopen ticket
-                </Button>
-              ) : null}
-            </div>
-          </Surface>
-
           <Surface>
             <SurfaceHeader
               title="Progress update"
@@ -731,23 +929,146 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
             )}
           </Surface>
 
-          <Surface>
-            <SurfaceHeader
-              title="Activity"
-              description="Ticket history and workflow changes."
-            />
-            <ol className="space-y-4 p-5">
-              {lastActivity.map((item, index) => (
-                <ActivityItem
-                  key={item.id}
-                  item={item}
-                  isLast={index === lastActivity.length - 1}
-                />
-              ))}
-            </ol>
-          </Surface>
         </div>
       </div>
+      {assignmentDialogOpen && canManage ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="assignment-dialog-title"
+            className="w-full max-w-lg rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+          >
+            <h2 id="assignment-dialog-title" className="text-lg font-semibold">
+              {ticket.assignee === "Unassigned" ? "Assign ticket" : "Reassign ticket"}
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Choose the owning department and technician.
+            </p>
+            <form className="mt-5 space-y-4" onSubmit={submitAssignment}>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                Department
+                <select
+                  required
+                  value={assignmentDepartment}
+                  onChange={(event) => {
+                    const departmentName = event.target.value;
+                    const department = departments.find(
+                      (item) => item.name === departmentName,
+                    );
+                    setAssignmentDepartment(departmentName);
+                    if (
+                      !department?.members.some(
+                        (member) => member.name === assignmentAssignee,
+                      )
+                    ) {
+                      setAssignmentAssignee("Unassigned");
+                    }
+                  }}
+                  className="h-10 rounded-lg border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  {!departments.some(
+                    (item) => item.name === assignmentDepartment,
+                  ) ? (
+                    <option value={assignmentDepartment}>
+                      {assignmentDepartment}
+                    </option>
+                  ) : null}
+                  {departments.map((department) => (
+                    <option key={department.id} value={department.name}>
+                      {department.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                Technician
+                <select
+                  required
+                  value={assignmentAssignee}
+                  onChange={(event) => setAssignmentAssignee(event.target.value)}
+                  className="h-10 rounded-lg border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <option value="Unassigned">Unassigned</option>
+                  {(() => {
+                    const department = departments.find(
+                      (item) => item.name === assignmentDepartment,
+                    );
+                    return department?.members.map((member) => (
+                      <option key={member.id} value={member.name}>
+                        {member.name}
+                      </option>
+                    ));
+                  })()}
+                </select>
+              </label>
+              {error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setAssignmentDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit">Save assignment</Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
+      {closeDialogOpen && canManage ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="close-ticket-dialog-title"
+            className="w-full max-w-lg rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+          >
+            <h2 id="close-ticket-dialog-title" className="text-lg font-semibold">
+              Close {ticket.id}?
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Confirm closure and record a short summary. You can reopen this ticket later.
+            </p>
+            <form className="mt-5 space-y-4" onSubmit={submitClosure}>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                Closure summary
+                <textarea
+                  name="closureSummary"
+                  required
+                  minLength={3}
+                  maxLength={1000}
+                  rows={4}
+                  placeholder="Summarize the resolution and any follow-up..."
+                  className="resize-y rounded-lg border border-input bg-background px-3 py-2 text-sm font-normal outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              </label>
+              {error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCloseDialogOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="destructive">
+                  Confirm close
+                </Button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
       {escalationDialogOpen && nextEscalationLevel !== null ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
           <section
@@ -819,6 +1140,23 @@ export function TicketWorkspace({ ticketId }: { ticketId: string }) {
   );
 }
 
+function TicketDetailField({
+  label,
+  value,
+  children,
+}: {
+  label: string;
+  value?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-1 text-sm font-medium">{children ?? value}</dd>
+    </div>
+  );
+}
+
 function TicketField({ label, value }: { label: string; value: string }) {
   return (
     <div>
@@ -849,6 +1187,8 @@ function ActivityItem({
               ? "bg-violet-50 text-violet-700"
               : item.type === "escalation"
                 ? "bg-amber-50 text-amber-800"
+              : item.type === "field"
+                ? "bg-sky-50 text-sky-700"
               : item.type === "progress"
                 ? "bg-emerald-50 text-emerald-700"
                 : "bg-muted text-muted-foreground",
@@ -862,6 +1202,8 @@ function ActivityItem({
           <Check className="size-3.5" />
         ) : item.type === "escalation" ? (
           <AlertTriangle className="size-3.5" />
+        ) : item.type === "field" ? (
+          <CircleDot className="size-3.5" />
         ) : item.type === "comment" ? (
           <MessageSquare className="size-3.5" />
         ) : (
@@ -882,7 +1224,7 @@ function statusLabel(status: TicketStatus) {
   return workflowStatuses.find((item) => item.value === status)?.label ?? status;
 }
 
-function formatDateTime(value: string) {
+function formatDateTime(value: string | number) {
   return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
     timeStyle: "short",

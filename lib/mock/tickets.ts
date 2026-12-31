@@ -30,6 +30,9 @@ export interface MockTicket {
   createdAt: string;
   status: TicketStatus;
   attachments: string[];
+  updatedAt?: string;
+  closedAt?: string;
+  closureSummary?: string;
   comments?: TicketComment[];
   activity?: TicketActivity[];
   progress?: TicketProgress;
@@ -52,6 +55,7 @@ export interface TicketActivity {
     | "created"
     | "assigned"
     | "status"
+    | "field"
     | "progress"
     | "comment"
     | "escalation";
@@ -280,8 +284,10 @@ export function updateMockTicket(
   ticketId: string,
   actor: string,
   update:
-    | { type: "status"; status: TicketStatus }
+    | { type: "status"; status: TicketStatus; closureSummary?: string }
     | { type: "assignment"; department: string; assignee: string }
+    | { type: "priority"; priority: TicketPriority }
+    | { type: "category"; category: string }
     | {
         type: "escalation";
         level: 1 | 2 | 3;
@@ -303,6 +309,34 @@ export function updateMockTicket(
     update.assignee === ticket.assignee
   ) {
     return { success: true as const, ticket };
+  }
+  if (
+    update.type === "status" &&
+    update.status === "closed" &&
+    !update.closureSummary?.trim()
+  ) {
+    return {
+      success: false as const,
+      error: "Add a closure summary before closing this ticket.",
+    };
+  }
+  if (
+    update.type === "priority" &&
+    update.priority === ticket.priority
+  ) {
+    return { success: true as const, ticket };
+  }
+  if (update.type === "category" && update.category === ticket.category) {
+    return { success: true as const, ticket };
+  }
+  if (
+    update.type === "assignment" &&
+    (!update.department.trim() || !update.assignee.trim())
+  ) {
+    return {
+      success: false as const,
+      error: "Choose a department and technician for this assignment.",
+    };
   }
   if (
     update.type === "escalation" &&
@@ -333,7 +367,10 @@ export function updateMockTicket(
       ? {
           id: createId(),
           type: "status",
-          message: `Status changed from ${statusLabel(ticket.status)} to ${statusLabel(update.status)}`,
+          message:
+            update.status === "closed"
+              ? `Status changed from ${statusLabel(ticket.status)} to Closed · Closure summary: ${update.closureSummary!.trim()}`
+              : `Status changed from ${statusLabel(ticket.status)} to ${statusLabel(update.status)}`,
           actor,
           createdAt,
         }
@@ -353,16 +390,39 @@ export function updateMockTicket(
               actor,
               createdAt,
             }
-          : {
+          : update.type === "priority"
+            ? {
+                id: createId(),
+                type: "field",
+                message: `Priority changed from ${ticket.priority} to ${update.priority}`,
+                actor,
+                createdAt,
+              }
+            : update.type === "category"
+              ? {
+                  id: createId(),
+                  type: "field",
+                  message: `Category changed from ${ticket.category} to ${update.category}`,
+                  actor,
+                  createdAt,
+                }
+              : {
               id: createId(),
               type: "progress",
               message: `Progress updated to ${update.progress.percentage}%`,
               actor,
               createdAt,
-            };
+                };
 
   if (update.type === "status") {
     updated.status = update.status;
+    if (update.status === "closed") {
+      updated.closedAt = createdAt;
+      updated.closureSummary = update.closureSummary!.trim();
+    } else if (ticket.status === "closed") {
+      updated.closedAt = undefined;
+      updated.closureSummary = undefined;
+    }
     if (update.status === "resolved" || update.status === "closed") {
       updated.progress = {
         ...updated.progress!,
@@ -377,6 +437,10 @@ export function updateMockTicket(
   } else if (update.type === "assignment") {
     updated.department = update.department;
     updated.assignee = update.assignee;
+  } else if (update.type === "priority") {
+    updated.priority = update.priority;
+  } else if (update.type === "category") {
+    updated.category = update.category.trim();
   } else if (update.type === "escalation") {
     updated.escalationLevel = update.level;
     updated.escalationHistory = [
@@ -392,6 +456,7 @@ export function updateMockTicket(
   } else {
     updated.progress = update.progress;
   }
+  updated.updatedAt = createdAt;
   updated.activity = [...updated.activity!, activity];
 
   return saveTicketUpdate(updated);
@@ -426,6 +491,7 @@ export function addMockTicketComment(
       createdAt,
     },
   ];
+  updated.updatedAt = createdAt;
   return saveTicketUpdate(updated);
 }
 
@@ -527,6 +593,33 @@ function normalizeTicket(ticket: MockTicket): MockTicket {
 
   return {
     ...ticket,
+    updatedAt:
+      ticket.updatedAt && Number.isFinite(Date.parse(ticket.updatedAt))
+        ? ticket.updatedAt
+        : [...activity]
+            .sort(
+              (first, second) =>
+                Date.parse(second.createdAt) - Date.parse(first.createdAt),
+            )[0]?.createdAt ?? createdAt,
+    closedAt:
+      ticket.closedAt && Number.isFinite(Date.parse(ticket.closedAt))
+        ? ticket.closedAt
+        : ticket.status === "closed"
+          ? activity
+              .filter(
+                (item) =>
+                  item.type === "status" &&
+                  /(?:to|set to) Closed$/i.test(item.message),
+              )
+              .sort(
+                (first, second) =>
+                  Date.parse(second.createdAt) - Date.parse(first.createdAt),
+              )[0]?.createdAt
+          : undefined,
+    closureSummary:
+      typeof ticket.closureSummary === "string"
+        ? ticket.closureSummary
+        : undefined,
     comments:
       ticket.comments?.filter(isTicketComment) ??
       (ticket.id === "SS-10515"
@@ -586,6 +679,7 @@ function isTicketActivity(value: unknown): value is TicketActivity {
       "created",
       "assigned",
       "status",
+      "field",
       "progress",
       "comment",
       "escalation",
@@ -692,6 +786,26 @@ function isMockTicket(value: unknown): value is MockTicket {
     ticket.firstResponseAt !== undefined &&
     (typeof ticket.firstResponseAt !== "string" ||
       !Number.isFinite(Date.parse(ticket.firstResponseAt)))
+  ) {
+    return false;
+  }
+  if (
+    ticket.updatedAt !== undefined &&
+    (typeof ticket.updatedAt !== "string" ||
+      !Number.isFinite(Date.parse(ticket.updatedAt)))
+  ) {
+    return false;
+  }
+  if (
+    ticket.closedAt !== undefined &&
+    (typeof ticket.closedAt !== "string" ||
+      !Number.isFinite(Date.parse(ticket.closedAt)))
+  ) {
+    return false;
+  }
+  if (
+    ticket.closureSummary !== undefined &&
+    typeof ticket.closureSummary !== "string"
   ) {
     return false;
   }

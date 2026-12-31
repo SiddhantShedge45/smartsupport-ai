@@ -28,6 +28,14 @@ const statuses: TicketStatus[] = [
   "closed",
 ];
 const priorities: TicketPriority[] = ["urgent", "high", "medium", "low"];
+const queueFilters = [
+  { value: "all", label: "All Tickets" },
+  { value: "unanswered", label: "Unanswered" },
+  { value: "unclosed", label: "Unclosed" },
+  { value: "unassigned", label: "Unassigned" },
+  { value: "assigned-to-me", label: "Assigned to Me" },
+] as const;
+type QueueFilter = (typeof queueFilters)[number]["value"];
 const statusLabels: Record<TicketStatus, string> = {
   open: "Open",
   in_progress: "In Progress",
@@ -55,15 +63,16 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
     "all",
   );
   const [departmentFilter, setDepartmentFilter] = useState("all");
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
 
   const scopedTickets =
-    scope === "mine" && user
+    (scope === "mine" || user?.role === "user") && user
       ? tickets.filter(
           (ticket) =>
             ticket.requester.toLowerCase() === user.name.toLowerCase() ||
             ticket.requester.toLowerCase() === user.email.toLowerCase(),
         )
-      : scope === "mine"
+      : scope === "mine" || user?.role === "user"
         ? []
         : tickets;
   const normalizedQuery = query.trim().toLowerCase();
@@ -78,8 +87,21 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
         ticket.assignee,
       ].some((value) => value.toLowerCase().includes(normalizedQuery));
 
+    const matchesQueueFilter =
+      queueFilter === "all" ||
+      (queueFilter === "unanswered" &&
+        !ticket.firstResponseAt &&
+        !(ticket.comments ?? []).some(
+          (comment) => comment.role.trim().toLowerCase() !== "user",
+        )) ||
+      (queueFilter === "unclosed" && ticket.status !== "closed") ||
+      (queueFilter === "unassigned" && ticket.assignee === "Unassigned") ||
+      (queueFilter === "assigned-to-me" &&
+        Boolean(user && ticket.assignee === user.name));
+
     return (
       matchesQuery &&
+      matchesQueueFilter &&
       (statusFilter === "all" || ticket.status === statusFilter) &&
       (priorityFilter === "all" || ticket.priority === priorityFilter) &&
       (departmentFilter === "all" ||
@@ -94,7 +116,9 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
             Ticket management
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            {scope === "mine" ? "My tickets" : "All tickets"}
+            {scope === "mine" || user?.role === "user"
+              ? "My tickets"
+              : "All tickets"}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Browse and track requests across your workspace. Mock data only.
@@ -114,7 +138,7 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
           title={scope === "mine" ? "Your requests" : "Ticket queue"}
           description="Search tickets or narrow the list with filters."
         />
-        <div className="grid gap-3 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-5">
           <label className="relative min-w-0">
             <span className="sr-only">Search tickets</span>
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -170,13 +194,37 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
               className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <option value="all">All departments</option>
-              {ticketDepartments.map((department) => (
+              {[...new Set([
+                ...ticketDepartments,
+                ...scopedTickets.map((ticket) => ticket.department),
+              ])].map((department) => (
                 <option key={department} value={department}>
                   {department}
                 </option>
               ))}
             </select>
           </label>
+        </div>
+        <div
+          role="group"
+          aria-label="Ticket queue filters"
+          className="flex flex-wrap gap-2 border-b border-border px-4 py-3"
+        >
+          {queueFilters.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              aria-pressed={queueFilter === filter.value}
+              onClick={() => setQueueFilter(filter.value)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                queueFilter === filter.value
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {filter.label}
+            </button>
+          ))}
         </div>
 
         <div className="overflow-x-auto">
@@ -203,7 +251,7 @@ export function TicketList({ scope }: { scope: "mine" | "all" }) {
             <div className="px-5 py-12 text-center">
               <p className="text-sm font-medium">No tickets found</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                {scope === "mine"
+                {scope === "mine" || user?.role === "user"
                   ? "Tickets you create will appear here."
                   : "Try changing your search or filters."}
               </p>
